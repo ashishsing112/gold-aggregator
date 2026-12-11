@@ -1,20 +1,27 @@
-# GoldLens — jeweller-published gold rates
+# GoldLens — gold rates and purchase quotes
 
-GoldLens compares the 24K per-gram rate published in each jeweller's own gold-rate section. It does **not** scrape coin or jewellery product prices.
+GoldLens compares published 24K reference rates and displays digital gold buy quotes in a separate section. Prices are in INR per gram.
 
 ## Included sources
 
 - Tanishq — official India gold-rate page
-- Dhan — India 24K rate page
+- Dhan — Delhi reference rate from the India 24K rate page
 - Malabar Gold & Diamonds — Pan India live metal-rate feed
 - CaratLane — India gold-rate page (the page notes that city rates can vary)
 - Candere by Kalyan — Mumbai gold-rate page
 - Indriya — published 24K/999 store-rate feed
-- PNG Jewellers — published online-purchase metal rate
+- PNG Jewellers — published online metal rate
+- MMTC-PAMP — digital gold buy quote
 
-Sites without a usable, automatically readable gold-rate section are not listed. Product marketplaces, digital-gold sellers, delivery apps, coin listings, and placeholder sellers have been removed.
+Reference rates exclude product premiums, making charges, and taxes. MMTC-PAMP supplies its own GST and total through the buy quote endpoint. If the endpoint fails, GoldLens reads the labelled buy price from the page and shows an estimated total only when the page explicitly states the GST rate. A zero-price placeholder is treated as unavailable. No physical checkout quote source is configured.
 
-These are reference gold rates only. They exclude making charges, premiums, GST, stones, delivery, and other fees.
+## Refresh, city filters, and history
+
+- `/api/rates` returns reference rates, digital quotes, physical quotes, and failed sources. The legacy `rates` and `offers` fields still return successful reference rates.
+- `?city=Mumbai` or `?city=Delhi` filters city-specific sources. Online, national, and unspecified scopes remain visible with their original labels.
+- Failed sources remain visible with an error and the last successful fetch time, if any. The timestamp records when GoldLens received a result. The API separately exposes the provider's publication time when available.
+- The dashboard polls each minute while visible. The server caches each batch for five minutes, and **Refresh now** forces a fetch.
+- `/api/history` returns up to 100 snapshots with successful prices, recorded when a source fetch runs. History and last-success timestamps are kept in memory per process and reset on restart. No polling runs when the dashboard is closed and no one calls the rates API.
 
 ## Run
 
