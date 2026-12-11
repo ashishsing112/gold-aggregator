@@ -16,33 +16,37 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-app = FastAPI(title="GoldLens — gold rates and purchase quotes", version="4.0.0")
+app = FastAPI(title="GoldLens — gold rates and purchase quotes", version="4.0.1")
 
-# Only jewellers with a browser-verified gold-rate section and a stable,
-# automatically readable rate source are included.
+# Purity describes the selected quote. Only include fineness when the
+# provider states it for that rate or product.
 SOURCES: dict[str, dict[str, Any]] = {
     "Tanishq": {
         "adapter": "tanishq",
         "url": "https://www.tanishq.co.in/gold-rate.html?lang=en_IN",
         "scope": "India",
+        "purity": "24K",
     },
     "Dhan": {
         "adapter": "dhan",
         "url": "https://dhan.co/gold-rates/",
         "scope": "Delhi",
         "city": "Delhi",
+        "purity": "24K",
     },
     "Malabar Gold & Diamonds": {
         "adapter": "malabar",
         "url": "https://www.malabargoldanddiamonds.com/in/pan-india/en/live-gold-rate.html",
         "api_url": "https://www.malabargoldanddiamonds.com/graphql-magento",
         "scope": "Pan India",
+        "purity": "24K",
     },
     "CaratLane": {
         "adapter": "html",
         "url": "https://www.caratlane.com/gold-rate",
         "pattern": r'"goldRateDetails"\s*:\s*\{[^}]*"rate_24kt"\s*:\s*([\d,.]+)',
         "scope": "India default; may vary by city",
+        "purity": "24K",
     },
     "Candere by Kalyan": {
         "adapter": "html",
@@ -50,18 +54,21 @@ SOURCES: dict[str, dict[str, Any]] = {
         "pattern": r'id="goldPrice24k"\s+data-rate="([\d,.]+)"',
         "scope": "Mumbai",
         "city": "Mumbai",
+        "purity": "24K",
     },
     "Indriya": {
         "adapter": "indriya",
         "url": "https://www.indriya.com/gold-rate-today",
         "api_url": "https://www.indriya.com/content/noveljewels/in/en/gold-rate-today/jcr:content/root/container/container/container_copy_copy__1497933197/chartcomponent.goldChart.json",
         "scope": "Published store rate",
+        "purity": "24K / 999",
     },
     "PNG Jewellers": {
         "adapter": "html",
         "url": "https://www.pngjewellers.com/",
         "pattern": r'24K Gold\s*<span[^>]*class="price"[^>]*>\s*₹\s*([\d,.]+)',
         "scope": "Online metal rate",
+        "purity": "24K",
     },
     "MMTC-PAMP": {
         "adapter": "mmtc",
@@ -69,6 +76,8 @@ SOURCES: dict[str, dict[str, Any]] = {
         "api_url": "https://www.mmtcpamp.com/api/getQuote",
         "scope": "India online",
         "price_type": "digital_purchase",
+        # MMTC-PAMP specifies 999.9 for digital gold in its first-timer's guide.
+        "purity": "24K / 999.9",
     },
 }
 
@@ -76,7 +85,7 @@ SOURCES: dict[str, dict[str, Any]] = {
 class GoldRate(BaseModel):
     jeweller: str
     rate: float | None = None
-    purity: str = "24K / 999"
+    purity: str | None = None
     unit: str = "per gram"
     scope: str
     status: str
@@ -225,6 +234,7 @@ async def fetch_rate(client: httpx.AsyncClient, jeweller: str, cfg: dict[str, An
         "scope": cfg["scope"],
         "source_url": cfg["url"],
         "city": cfg.get("city"),
+        "purity": cfg.get("purity"),
         "price_type": cfg.get("price_type", "reference"),
     }
 
@@ -241,6 +251,8 @@ async def fetch_rate(client: httpx.AsyncClient, jeweller: str, cfg: dict[str, An
 
         if cfg["adapter"] == "tanishq":
             response = await asyncio.to_thread(browser_requests.get, cfg["url"], impersonate="chrome", timeout=20)
+            if response.status_code == 403:
+                return unavailable("Tanishq denied access to its rate page (HTTP 403).")
             if response.status_code >= 400:
                 return unavailable(f"Rate page returned HTTP {response.status_code}.")
             rate = extract_tanishq_rate(response.text)
@@ -380,7 +392,7 @@ HTML = r'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="view
 :root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#0b1220;color:#e9edf5;font:15px system-ui,Arial}.wrap{max-width:1080px;margin:auto;padding:32px 20px}header{display:flex;justify-content:space-between;gap:20px;align-items:center}h1{font-size:32px;margin:34px 0 8px}.muted{color:#aab5c8}.pill{border:1px solid #4b5563;padding:7px 12px;border-radius:40px}.panel{background:#151f30;border:1px solid #2b384d;border-radius:16px;padding:20px;margin:20px 0}.controls{display:flex;flex-wrap:wrap;align-items:center;gap:14px}.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.metric{background:#1b293e;padding:18px;border-radius:12px}.metric b{display:block;font-size:23px;margin-top:8px;color:#f3ca78}button{background:#edc46c;color:#16120a;border:0;border-radius:9px;padding:11px 18px;font-weight:700;cursor:pointer}button:disabled{opacity:.6}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:15px 11px;border-bottom:1px solid #2b384d;vertical-align:top}th{color:#aab5c8}a{color:#f4cf7b}.available{color:#8ee6b0}.scroll{overflow:auto}.note{font-size:13px;max-width:360px;margin-top:5px}@media(max-width:720px){.metrics{grid-template-columns:1fr}h1{font-size:26px}}
 </style>
 <div class="wrap">
-  <header><strong style="color:#f4cf7b">◈ GOLDLENS</strong><span class="pill">24K · per gram</span></header>
+  <header><strong style="color:#f4cf7b">◈ GOLDLENS</strong><span class="pill">INR · per gram</span></header>
   <h1>Gold rates and purchase quotes</h1>
   <div class="panel controls">
     <button id="refresh">Refresh now</button>
@@ -396,15 +408,15 @@ HTML = r'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="view
     <h2>Published reference rates</h2>
     <p class="muted">Base rates exclude taxes, product premiums and fees.</p>
     <div class="scroll"><table>
-      <thead><tr><th>Provider</th><th>Reference rate</th><th>Scope</th><th>Status and last success</th></tr></thead>
-      <tbody id="reference"><tr><td colspan="4">Loading…</td></tr></tbody>
+      <thead><tr><th>Provider</th><th>Purity</th><th>Reference rate</th><th>Scope</th><th>Status and last success</th></tr></thead>
+      <tbody id="reference"><tr><td colspan="5">Loading…</td></tr></tbody>
     </table></div>
   </section>
   <section class="panel">
     <h2>Digital gold buy quotes</h2>
     <div class="scroll"><table>
-      <thead><tr><th>Provider</th><th>Scope</th><th>Base price</th><th>GST</th><th>Total</th><th>Status and last success</th></tr></thead>
-      <tbody id="digital"><tr><td colspan="6">Loading…</td></tr></tbody>
+      <thead><tr><th>Provider</th><th>Purity</th><th>Scope</th><th>Base price</th><th>GST</th><th>Total</th><th>Status and last success</th></tr></thead>
+      <tbody id="digital"><tr><td colspan="7">Loading…</td></tr></tbody>
     </table></div>
   </section>
   <section class="panel">
@@ -419,6 +431,7 @@ const money = n => n == null ? '—' : new Intl.NumberFormat('en-IN', {style:'cu
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const when = s => new Date(s).toLocaleString('en-IN', {timeZone:'Asia/Kolkata'}) + ' IST';
 const provider = row => '<a href="' + esc(row.source_url) + '" target="_blank" rel="noopener noreferrer">' + esc(row.jeweller) + '</a>';
+const purity = row => esc(row.purity ?? 'Not stated');
 function statusCell(row) {
   const status = row.error ? '<strong>Unavailable</strong><div>' + esc(row.error) + '</div>' : '<span class="available">Available</span>';
   const last = row.last_success_at ? esc(when(row.last_success_at)) : 'No successful fetch yet';
@@ -429,15 +442,15 @@ function render(data) {
   get('found').textContent = data.summary.prices_found + ' / ' + data.summary.sources;
   get('updated').textContent = 'Checked ' + when(data.updated_at);
   get('reference').innerHTML = data.reference_rates.map(row =>
-    '<tr><td>' + provider(row) + '</td><td>' + money(row.rate) + '</td><td>' + esc(row.scope) +
+    '<tr><td>' + provider(row) + '</td><td>' + purity(row) + '</td><td>' + money(row.rate) + '</td><td>' + esc(row.scope) +
     '</td><td>' + statusCell(row) + '</td></tr>'
-  ).join('') || '<tr><td colspan="4">No matching reference providers.</td></tr>';
+  ).join('') || '<tr><td colspan="5">No matching reference providers.</td></tr>';
   get('digital').innerHTML = data.digital_quotes.map(row => {
     const gst = money(row.gst_amount) + (row.gst_percent == null ? '' : ' (' + esc(row.gst_percent) + '%)');
     const total = money(row.total_price) + (row.total_is_estimate ? '<div class="muted note">Estimate</div>' : '');
-    return '<tr><td>' + provider(row) + '</td><td>' + esc(row.scope) + '</td><td>' + money(row.rate) +
+    return '<tr><td>' + provider(row) + '</td><td>' + purity(row) + '</td><td>' + esc(row.scope) + '</td><td>' + money(row.rate) +
       '</td><td>' + gst + '</td><td>' + total + '</td><td>' + statusCell(row) + '</td></tr>';
-  }).join('') || '<tr><td colspan="6">No matching digital providers.</td></tr>';
+  }).join('') || '<tr><td colspan="7">No matching digital providers.</td></tr>';
 }
 async function load(refresh = false) {
   if (get('refresh').disabled) return;

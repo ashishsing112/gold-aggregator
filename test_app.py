@@ -1,5 +1,6 @@
 import asyncio
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -34,6 +35,21 @@ def test_tanishq_embedded_24k_rate():
     assert extract_tanishq_rate(html) == 12562
 
 
+def test_tanishq_access_denied(monkeypatch):
+    async def call_inline(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(goldlens.asyncio, "to_thread", call_inline)
+    monkeypatch.setattr(goldlens.browser_requests, "get", lambda *args, **kwargs: SimpleNamespace(
+        status_code=403, text="<title>Access Blocked</title>",
+    ))
+    result = run_fetch("Tanishq", lambda request: pytest.fail("Unexpected HTTP request"))
+    assert result.status == "unavailable"
+    assert result.rate is None
+    assert result.purity == "24K"
+    assert result.error == "Tanishq denied access to its rate page (HTTP 403)."
+
+
 def test_dhan_next_data_rate():
     payload = {"props": {"pageProps": {"snapshotTimestamp": 1795113000000, "apiData": {"data": [
         {"city": "mumbai", "timestamp": 1795113000000, "close": 12275.7},
@@ -49,6 +65,7 @@ def test_caratlane_html_rate():
     html = '<script>"goldRateDetails":{"rate_24kt":12707,"rate_22kt":11648}</script>'
     result = run_fetch("CaratLane", lambda request: httpx.Response(200, request=request, text=html))
     assert result.rate == 12707
+    assert result.purity == "24K"
 
 
 def test_candere_html_rate():
@@ -68,6 +85,7 @@ def test_indriya_rate_api():
     rates = {"purities": [{"purity": "24KT 999", "data": {"getGoldRate": {"gold_rate": {"today": "12503.86", "last_refreshed": "21 Nov 2026 12:00 PM"}}}}]}
     result = run_fetch("Indriya", lambda request: httpx.Response(200, request=request, json={"ratesJson": json.dumps(rates)}))
     assert result.rate == 12503.86
+    assert result.purity == "24K / 999"
     assert result.published_at == "21 Nov 2026 12:00 PM"
 
 
@@ -115,6 +133,7 @@ def test_digital_buy_quote_uses_provider_total():
     quote = run_fetch("MMTC-PAMP", handler)
     assert quote.last_success_at == quote.fetched_at
     assert quote.price_type == "digital_purchase"
+    assert quote.purity == "24K / 999.9"
     assert quote.gst_percent == 3
     assert quote.total_price == 13462.62
     assert not quote.total_is_estimate

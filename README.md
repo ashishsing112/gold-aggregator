@@ -15,6 +15,8 @@ GoldLens compares published 24K reference rates and displays digital gold buy qu
 
 Reference rates exclude product premiums, making charges, and taxes. MMTC-PAMP supplies its own GST and total through the buy quote endpoint. If the endpoint fails, GoldLens reads the labelled buy price from the page and shows an estimated total only when the page explicitly states the GST rate. A zero-price placeholder is treated as unavailable. No physical checkout quote source is configured.
 
+The purity column reports the provider's stated karat or fineness for the selected rate or product. Indriya labels its feed 24KT 999. [MMTC-PAMP specifies 999.9 for its digital gold](https://www.mmtcpamp.com/blog/blog-detail/the-first-timer-s-guide-to-digital-gold-and-what-it-means-for-you).
+
 ## Refresh, city filters, and history
 
 - `/api/rates` returns reference rates, digital quotes, physical quotes, and failed sources. The legacy `rates` and `offers` fields still return successful reference rates.
