@@ -2,8 +2,19 @@ import asyncio
 import json
 
 import httpx
+import pytest
 
-from app import SOURCES, extract_dhan_rate, extract_tanishq_rate, fetch_rate, parse_rate
+import app as goldlens
+from app import SOURCES, extract_dhan_rate, extract_digital_gold, extract_tanishq_rate, fetch_rate, parse_rate
+
+
+DIGITAL_HTML = """
+<div class="arbitrary-generated-class">
+  <div><p>Live Buy Price</p></div>
+  <div><strong><span>GOLD &nbsp;</span><span>₹13,067.02/</span><span>g</span></strong>
+       <span>+3% GST applicable</span></div>
+</div>
+"""
 
 
 def run_fetch(name, handler):
@@ -75,3 +86,98 @@ def test_failed_rate_is_unavailable():
     assert result.rate is None
     assert result.status == "unavailable"
     assert "503" in result.note
+
+
+def test_digital_html_quote():
+    assert extract_digital_gold(DIGITAL_HTML) == {
+        "rate": 13067.02, "gst_percent": 3, "gst_amount": 392.01,
+        "total_price": 13459.03, "total_is_estimate": True,
+    }
+    assert extract_digital_gold(DIGITAL_HTML.replace("+3% GST applicable", "")) == {"rate": 13067.02}
+
+
+@pytest.mark.parametrize("price", ["₹0/", "₹13,067.02/kg", "₹13,067.02/10"])
+def test_digital_html_rejects_placeholders_and_other_units(price):
+    with pytest.raises(ValueError):
+        extract_digital_gold(DIGITAL_HTML.replace("₹13,067.02/", price))
+
+
+def test_digital_buy_quote_uses_provider_total():
+    def handler(request):
+        assert request.method == "POST"
+        assert json.loads(request.content) == {"currencyPair": "XAU/INR", "type": "BUY"}
+        return httpx.Response(200, json={
+            "currencyPair": "XAU/INR", "type": "BUY", "quantity": "1.0000",
+            "preTaxAmount": "13070.50", "taxAmount": "392.12", "totalAmount": "13462.62",
+            "taxType": "CGST/SGST", "tax1Perc": "1.50", "tax2Perc": "1.50",
+        })
+
+    quote = run_fetch("MMTC-PAMP", handler)
+    assert quote.last_success_at == quote.fetched_at
+    assert quote.price_type == "digital_purchase"
+    assert quote.gst_percent == 3
+    assert quote.total_price == 13462.62
+    assert not quote.total_is_estimate
+
+
+def test_digital_buy_quote_uses_html_fallback_and_reports_failure():
+    def handler(request):
+        return (httpx.Response(503) if request.method == "POST"
+                else httpx.Response(200, text=DIGITAL_HTML))
+
+    quote = run_fetch("MMTC-PAMP", handler)
+    assert quote.total_price == 13459.03
+    assert quote.total_is_estimate
+
+    failed = run_fetch("MMTC-PAMP", lambda request: httpx.Response(503))
+    assert failed.status == "unavailable"
+    assert "Quote API: HTTP 503" in failed.error
+    assert "Page fallback: HTTP 503" in failed.error
+
+
+def test_city_filter_and_failed_provider_history(monkeypatch):
+    from collections import deque
+
+    original_fetch = goldlens.fetch_rate
+    success = True
+
+    async def fake_fetch(client, name, cfg):
+        def handler(request):
+            if request.method == "POST":
+                return httpx.Response(503)
+            if name == "MMTC-PAMP":
+                return httpx.Response(200, text=DIGITAL_HTML)
+            if name == "Candere by Kalyan" and success:
+                return httpx.Response(200, text='<p id="goldPrice24k" data-rate="12516">')
+            return httpx.Response(503)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as mock_client:
+            return await original_fetch(mock_client, name, cfg)
+
+    monkeypatch.setattr(goldlens, "SOURCES", {name: SOURCES[name] for name in (
+        "Candere by Kalyan", "Dhan", "MMTC-PAMP",
+    )})
+    monkeypatch.setattr(goldlens, "fetch_rate", fake_fetch)
+    monkeypatch.setattr(goldlens, "cache", {})
+    monkeypatch.setattr(goldlens, "last_success", {})
+    monkeypatch.setattr(goldlens, "history", deque(maxlen=100))
+
+    async def check():
+        nonlocal success
+        transport = httpx.ASGITransport(app=goldlens.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            first = (await client.get("/api/rates?city=mumbai")).json()
+            timestamp = first["rates"][0]["last_success_at"]
+            assert timestamp
+            assert first["rates"][0]["total_price"] is None
+            assert len(first["reference_rates"]) == len(first["digital_quotes"]) == 1
+            assert first["physical_quotes"] == []
+            success = False
+            assert (await client.get("/api/rates")).json()["rates"][0]["last_success_at"] == timestamp
+            fresh = (await client.get("/api/rates?refresh=true")).json()
+            candere = next(row for row in fresh["failed_sources"] if row["city"] == "Mumbai")
+            assert candere["rate"] is None
+            assert candere["last_success_at"] == timestamp
+            assert len((await client.get("/api/history")).json()["snapshots"]) == 2
+
+    asyncio.run(check())
